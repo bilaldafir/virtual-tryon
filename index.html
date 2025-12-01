@@ -1,0 +1,291 @@
+ <!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Virtual Try-On Pro</title>
+    <script defer src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api/dist/face-api.min.js"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: #333;
+            margin: 0;
+            padding: 20px;
+            text-align: center;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        h1 {
+            color: white;
+            margin-bottom: 20px;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.3);
+        }
+        #loading {
+            color: white;
+            font-size: 18px;
+            margin-bottom: 20px;
+        }
+        #videoContainer {
+            position: relative;
+            display: inline-block;
+            border-radius: 15px;
+            overflow: hidden;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+            background: #000;
+        }
+        #video {
+            display: block;
+            border-radius: 15px;
+        }
+        #overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            border-radius: 15px;
+        }
+        #product {
+            position: absolute;
+            pointer-events: none;
+            opacity: 0.9;
+            transition: opacity 0.3s ease;
+        }
+        #controls {
+            margin-top: 20px;
+            background: rgba(255,255,255,0.9);
+            padding: 20px;
+            border-radius: 10px;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.2);
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 15px;
+        }
+        select, button {
+            padding: 10px 15px;
+            font-size: 16px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            transition: background 0.3s ease;
+        }
+        select {
+            background: #f0f0f0;
+        }
+        select:hover {
+            background: #e0e0e0;
+        }
+        button {
+            background: #667eea;
+            color: white;
+        }
+        button:hover {
+            background: #5a6fd8;
+        }
+        #snapshot {
+            margin-top: 20px;
+            max-width: 100%;
+            border-radius: 10px;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.2);
+        }
+        .hidden {
+            display: none;
+        }
+        @media (max-width: 768px) {
+            #video, #overlay {
+                width: 100%;
+                height: auto;
+            }
+            #controls {
+                flex-direction: column;
+                align-items: center;
+            }
+        }
+    </style>
+</head>
+<body>
+    <h1>Virtual Try-On Pro</h1>
+    <div id="loading">Chargement des modèles...</div>
+    <div id="videoContainer" class="hidden">
+        <video id="video" width="640" height="480" autoplay muted playsinline></video>
+        <canvas id="overlay" width="640" height="480"></canvas>
+        <img id="product" src="imagelunn.png" alt="Produit">
+    </div>
+    <div id="controls" class="hidden">
+        <select id="productSelect">
+            <option value="imagelunn.png">Lunettes Classiques</option>
+            <option value="glasses2.png">Lunettes Modernes</option>
+            <option value="hat.png">Chapeau</option>
+            <option value="mask.png">Masque</option>
+            <option value="earrings.png">Boucles d'Oreilles</option>
+        </select>
+        <button id="toggleOverlay">Masquer/Afficher Produit</button>
+        <button id="takeSnapshot">Prendre une Photo</button>
+        <button id="reset">Réinitialiser</button>
+    </div>
+    <img id="snapshot" class="hidden" alt="Snapshot">
+
+    <script>
+        // Éléments DOM
+        const loading = document.getElementById('loading');
+        const videoContainer = document.getElementById('videoContainer');
+        const video = document.getElementById('video');
+        const overlay = document.getElementById('overlay');
+        const product = document.getElementById('product');
+        const context = overlay.getContext('2d');
+        const productSelect = document.getElementById('productSelect');
+        const toggleOverlayBtn = document.getElementById('toggleOverlay');
+        const takeSnapshotBtn = document.getElementById('takeSnapshot');
+        const resetBtn = document.getElementById('reset');
+        const snapshotImg = document.getElementById('snapshot');
+        const controls = document.getElementById('controls');
+
+        let overlayVisible = true;
+        let detectionInterval;
+
+        // Configuration des produits (ajustements de position)
+        const productConfigs = {
+            'imagelunn.png': { type: 'glasses', offsetY: 0 },
+            'glasses2.png': { type: 'glasses', offsetY: 0 },
+            'hat.png': { type: 'hat', offsetY: -50 },
+            'mask.png': { type: 'mask', offsetY: 20 },
+            'earrings.png': { type: 'earrings', offsetY: 10 }
+        };
+
+        // Gestion des erreurs
+        function showError(message) {
+            alert(`Erreur: ${message}`);
+            console.error(message);
+        }
+
+        // Démarrage de la vidéo et chargement des modèles
+        async function startVideo() {
+            try {
+                // Chargement des modèles
+                await faceapi.nets.tinyFaceDetector.loadFromUri('https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model/');
+                await faceapi.nets.faceLandmark68TinyNet.loadFromUri('https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model/');
+
+                // Accès à la caméra
+                const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+                video.srcObject = stream;
+
+                // Masquer le chargement et afficher la vidéo
+                loading.classList.add('hidden');
+                videoContainer.classList.remove('hidden');
+                controls.classList.remove('hidden');
+
+                // Démarrer la détection une fois la vidéo prête
+                video.addEventListener('play', () => {
+                    const displaySize = { width: video.width, height: video.height };
+                    faceapi.matchDimensions(overlay, displaySize);
+
+                    detectionInterval = setInterval(async () => {
+                        const detections = await faceapi.detectAllFaces(video, new faceapi.TinyFaceDetectorOptions({ scoreThreshold: 0.5 }))
+                            .withFaceLandmarks(true);
+
+                        context.clearRect(0, 0, overlay.width, overlay.height);
+
+                        if (detections.length > 0 && overlayVisible) {
+                            const resizedDetections = faceapi.resizeResults(detections, displaySize);
+                            const landmarks = resizedDetections[0].landmarks;
+
+                            positionProduct(landmarks, displaySize);
+                        }
+                    }, 100); // Intervalle optimisé pour la performance
+                });
+            } catch (err) {
+                showError("Impossible d'accéder à la caméra ou de charger les modèles. Vérifiez les permissions et la connexion.");
+            }
+        }
+
+        // Positionnement du produit basé sur le type
+        function positionProduct(landmarks, displaySize) {
+            const config = productConfigs[product.src.split('/').pop()] || { type: 'glasses', offsetY: 0 };
+
+            if (config.type === 'glasses') {
+                const leftEye = landmarks.getLeftEye();
+                const rightEye = landmarks.getRightEye();
+                const eyeWidth = rightEye[3].x - leftEye[0].x;
+                const eyeHeight = eyeWidth / product.naturalWidth * product.naturalHeight;
+
+                product.style.left = leftEye[0].x + 'px';
+                product.style.top = (leftEye[1].y - eyeHeight / 2 + config.offsetY) + 'px';
+                product.style.width = eyeWidth + 'px';
+                product.style.height = eyeHeight + 'px';
+            } else if (config.type === 'hat') {
+                const nose = landmarks.getNose();
+                const eyeWidth = landmarks.getRightEye()[3].x - landmarks.getLeftEye()[0].x;
+                const hatWidth = eyeWidth * 1.5;
+                const hatHeight = hatWidth / product.naturalWidth * product.naturalHeight;
+
+                product.style.left = (nose[0].x - hatWidth / 2) + 'px';
+                product.style.top = (nose[0].y - hatHeight + config.offsetY) + 'px';
+                product.style.width = hatWidth + 'px';
+                product.style.height = hatHeight + 'px';
+            } else if (config.type === 'mask') {
+                const nose = landmarks.getNose();
+                const mouth = landmarks.getMouth();
+                const maskWidth = mouth[6].x - mouth[0].x;
+                const maskHeight = maskWidth / product.naturalWidth * product.naturalHeight;
+
+                product.style.left = mouth[0].x + 'px';
+                product.style.top = (nose[6].y + config.offsetY) + 'px';
+                product.style.width = maskWidth + 'px';
+                product.style.height = maskHeight + 'px';
+            } else if (config.type === 'earrings') {
+                const leftEar = landmarks.getLeftEye()[0]; // Approximation
+                const rightEar = landmarks.getRightEye()[3];
+                const earringSize = 30;
+
+                // Pour simplifier, positionner à gauche et droite (nécessite deux images ou ajustements)
+                product.style.left = (leftEar.x - earringSize / 2) + 'px';
+                product.style.top = (leftEar.y + config.offsetY) + 'px';
+                product.style.width = earringSize + 'px';
+                product.style.height = earringSize + 'px';
+            }
+        }
+
+        // Événements
+        productSelect.addEventListener('change', () => {
+            product.src = productSelect.value;
+        });
+
+        toggleOverlayBtn.addEventListener('click', () => {
+            overlayVisible = !overlayVisible;
+            product.style.opacity = overlayVisible ? '0.9' : '0';
+        });
+
+        takeSnapshotBtn.addEventListener('click', () => {
+            const canvas = document.createElement('canvas');
+            canvas.width = video.width;
+            canvas.height = video.height;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(video, 0, 0);
+            ctx.drawImage(overlay, 0, 0);
+            snapshotImg.src = canvas.toDataURL('image/png');
+            snapshotImg.classList.remove('hidden');
+        });
+
+        resetBtn.addEventListener('click', () => {
+            overlayVisible = true;
+            product.style.opacity = '0.9';
+            productSelect.selectedIndex = 0;
+            product.src = productSelect.value;
+            snapshotImg.classList.add('hidden');
+        });
+
+        // Nettoyage à la fermeture
+        window.addEventListener('beforeunload', () => {
+            if (detectionInterval) clearInterval(detectionInterval);
+            if (video.srcObject) {
+                video.srcObject.getTracks().forEach(track => track.stop());
+            }
+        });
+
+        // Démarrage
+        startVideo();
+    </script>
+</body>
+</html>
